@@ -1,0 +1,5 @@
+StarterGui:SetCore("SendNotification", {
+	Title = "Test",
+	Text = "This is description test",
+	Duration = 9999 -- How long the notification stays on screen (in seconds)
+})
