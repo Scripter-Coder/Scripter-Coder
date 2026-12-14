@@ -1,5 +1,5 @@
-StarterGui:SetCore("SendNotification", {
+game.StarterGui:SetCore("SendNotification", {
 	Title = "Test",
 	Text = "This is description test",
-	Duration = 9999 -- How long the notification stays on screen (in seconds)
+	Duration = 5 -- How long the notification stays on screen (in seconds)
 })
