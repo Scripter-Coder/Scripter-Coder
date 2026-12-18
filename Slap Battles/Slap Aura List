@@ -50,6 +50,7 @@
         ["Ice"] = ReplicatedStorage.IceHit,
         ["Gummy"] = ReplicatedStorage.GeneralHit,
         ["Adios"] = ReplicatedStorage.hitAdios,
+        ["Scooter"] = ReplicatedStorage.GeneralHit,
         ["Blocked"] = ReplicatedStorage.BlockedHit,
         ["Divert"] = ReplicatedStorage.GeneralHit,
         ["Engineer"] = ReplicatedStorage.engiehit,
@@ -130,6 +131,7 @@
         ["Beachball"] = ReplicatedStorage.GeneralHit,
         ["Shotgun"] = ReplicatedStorage.GeneralHit,
         ["64"] = ReplicatedStorage.GeneralHit,
+        ["Dunk"] = ReplicatedStorage.GeneralHit,
         ["Roguelike"] = ReplicatedStorage.GeneralHit,
         ["Barrel"] = ReplicatedStorage.GeneralHit,
         ["Lawnmower"] = ReplicatedStorage.GeneralHit,
@@ -297,6 +299,9 @@
         ["Catseye"] = ReplicatedStorage.Events.Catseye,
         ["Revenant"] = ReplicatedStorage.GeneralHit,
         ["Combat"] = ReplicatedStorage.GeneralHit,
+        ["Pea"] = ReplicatedStorage.GeneralHit,
+        ["Scrapmetal"] = ReplicatedStorage.GeneralHit,
+        ["Peppermint"] = ReplicatedStorage.Events.PeppermintSlap,
 
         -- P2W Gloves
         ["OVERKILL"] = ReplicatedStorage.Overkillhit,
@@ -319,6 +324,7 @@
         ["Stilts"] = "",
         ["Pogo"] = "",
         ["Glue"] = "",
+        ["Obama"] = "",
         ["Be The Glove"] = "",
         ["Revenant (???)"] = "",
         ["Spectator"] = "",
