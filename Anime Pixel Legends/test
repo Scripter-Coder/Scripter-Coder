@@ -1,0 +1,1614 @@
+--Webhook
+pcall(function()
+    local WebhookScripterHub = loadstring(game:HttpGet("https://raw.githubusercontent.com/Scripter-Coder/Scripter-Coder/refs/heads/main/Universal/Webhook"))()
+end)
+
+--Start Of Script
+--Detect Place Name
+local MarketplaceService = game:GetService("MarketplaceService")
+local placeInfo
+pcall(function() placeInfo = MarketplaceService:GetProductInfo(game.PlaceId) end)
+local gameName = placeInfo and placeInfo.Name or "Something Evil Will Happen"
+
+local WindUI
+local ok, err = pcall(function()
+    WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
+end)
+if not ok or not WindUI then
+    WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+end
+
+WindUI:Notify({Title = "From Scripter", Content = "Script Loads (Can Take 1-5 Seconds)", Duration = 1})
+
+local SupportedPlaces = {127888232241302} -- Anime Pixel Legends
+local isSupported = false
+for _, pid in ipairs(SupportedPlaces) do
+    if game.PlaceId == pid then
+        isSupported = true
+        break
+    end
+end
+
+if isSupported then
+--=============================================================
+-- GAME REFERENCES (verified live in-game)
+--=============================================================
+local Players           = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser      = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui   = LocalPlayer:WaitForChild("PlayerGui")
+local Remotes     = ReplicatedStorage:WaitForChild("Remotes")
+local Shared      = ReplicatedStorage:WaitForChild("Shared")
+local HUD         = PlayerGui:WaitForChild("RollBrawl"):WaitForChild("HUD")
+
+--=============================================================
+-- LIVE GAME DATA (read from the game's own modules)
+--=============================================================
+local function safeRequire(name)
+    local inst = Shared:FindFirstChild(name)
+    if not inst then return nil end
+    local okm, mod = pcall(require, inst)
+    return okm and mod or nil
+end
+
+local StoryMod     = safeRequire("Story")
+local BossRushMod  = safeRequire("BossRush")
+local ElemMod      = safeRequire("ElemRush")
+local RaidMod      = safeRequire("Raid")
+local CrestMod     = safeRequire("Crests")
+local RamenMod     = safeRequire("Ramen")
+local PetsMod      = safeRequire("Pets")
+local GuildMod     = safeRequire("Guild")
+local TokenMod     = safeRequire("TokenShop")
+local EquipMod     = safeRequire("Equip")
+
+-- chapter/index -> global stage number (the Story module's own "n")
+local StageMap, MaxStage = {}, 45
+do
+    if StoryMod and StoryMod.Stages then
+        for _, st in ipairs(StoryMod.Stages) do
+            StageMap[st.chapter] = StageMap[st.chapter] or {}
+            StageMap[st.chapter][st.index] = st.n
+            if st.n > MaxStage then MaxStage = st.n end
+        end
+    end
+end
+
+local DIFF_NAMES = { "NORMAL", "HARD", "NIGHTMARE", "ABYSS" }
+if StoryMod and StoryMod.Diffs then
+    for i, d in ipairs(StoryMod.Diffs) do DIFF_NAMES[i] = d.name or DIFF_NAMES[i] end
+end
+
+--=============================================================
+-- REMOTE HELPERS (all protocols captured live, hang-guarded)
+--=============================================================
+local function invoke(name, ...)
+    local remote = Remotes:FindFirstChild(name)
+    if not remote then return false, nil end
+    local args = table.pack(...)
+    local result, done = nil, false
+    task.spawn(function()
+        local okr, ret = pcall(function()
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        end)
+        result = (okr and ret) or false
+        done = true
+    end)
+    local t0 = os.clock()
+    while not done and os.clock() - t0 < 8 do task.wait(0.1) end
+    if type(result) == "table" then return true, result end
+    return done, result
+end
+
+local function fire(name, ...)
+    local remote = Remotes:FindFirstChild(name)
+    if not remote then return false end
+    local args = table.pack(...)
+    pcall(function()
+        remote:FireServer(table.unpack(args, 1, args.n))
+    end)
+    return true
+end
+
+--=============================================================
+-- STATE READERS
+--=============================================================
+local function getGems()
+    local okg, gems = pcall(function()
+        local holder = HUD:FindFirstChild("Gems")
+        if not holder then return 0 end
+        for _, d in ipairs(holder:GetDescendants()) do
+            if d:IsA("TextLabel") then
+                local t = d.Text:gsub(",", ""):gsub("%s", "")
+                if t:match("^%d+$") and #t >= 2 then return tonumber(t) end
+            end
+        end
+        return 0
+    end)
+    return okg and gems or 0
+end
+
+local function getPlayerLevel()
+    local okl, lvl = pcall(function()
+        local pl = HUD:FindFirstChild("PlayerLevel")
+        if not pl then return "?" end
+        for _, d in ipairs(pl:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Text:match("^%d+$") then return "Lv." .. d.Text end
+        end
+        return "?"
+    end)
+    return okl and lvl or "?"
+end
+
+local function inBattle()
+    local okb, vis = pcall(function()
+        local tp = HUD:FindFirstChild("TurnPanel")
+        return tp and tp.Visible
+    end)
+    return okb and vis or false
+end
+
+local function getTeam()
+    local team = {}
+    pcall(function()
+        local cards = HUD:FindFirstChild("Cards")
+        if not cards then return end
+        for _, card in ipairs(cards:GetChildren()) do
+            if card:IsA("ImageButton") then
+                for _, d in ipairs(card:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.Name == "Label" and d.Text ~= "" then
+                        team[#team + 1] = d.Text:lower():gsub("%s", "")
+                        break
+                    end
+                end
+            end
+        end
+    end)
+    return team
+end
+
+local function getWave()
+    local okw, w = pcall(function()
+        local p = HUD:FindFirstChild("panel")
+        if not p then return "?" end
+        local l = p:FindFirstChild("Label")
+        return l and l.Text or "?"
+    end)
+    return okw and w or "?"
+end
+
+local function getPing()
+    local okp, ping = pcall(function()
+        local stats = game:GetService("Stats")
+        local item = stats:FindFirstChild("Network") and stats.Network:FindFirstChild("ServerStatsItem")
+        if item then return tostring(math.floor(item:GetValue())) .. "ms" end
+        return "?"
+    end)
+    return okp and ping or "?"
+end
+
+-- full roster with levels, read live from the heroes grid
+local function getRoster()
+    local roster = {}
+    pcall(function()
+        local team = HUD:FindFirstChild("Team")
+        if not team then return end
+        local grid = team.panel.PageLayout:FindFirstChild("HeroGrid")
+        if not grid then return end
+        for _, c in ipairs(grid:GetChildren()) do
+            if (c:IsA("ImageButton") or c:IsA("TextButton")) and c.Name:match("^Hero_") then
+                local key = c.Name:gsub("^Hero_", "")
+                local level = 0
+                for _, d in ipairs(c:GetDescendants()) do
+                    if d:IsA("TextLabel") and d.Name == "HeroLv" then
+                        level = tonumber(d.Text:match("%d+")) or 0
+                    end
+                end
+                roster[#roster + 1] = { key = key, level = level }
+            end
+        end
+    end)
+    return roster
+end
+
+--=============================================================
+-- LOOP MANAGER
+--=============================================================
+local Loops = {}
+local function stopLoop(name) Loops[name] = false end
+local function startLoop(name, fn, tick)
+    stopLoop(name)
+    Loops[name] = true
+    task.spawn(function()
+        while Loops[name] do
+            local okl, err = pcall(fn)
+            if not okl then warn("[Hub] "..name..": "..tostring(err)) end
+            task.wait(tick or 0.5)
+        end
+    end)
+end
+
+--=============================================================
+-- CONFIG
+--=============================================================
+local Config = {
+    banner = "Featured", tier = "Diamond", pulls = 10,
+    bannerKey = "",
+    keepGems = true, gemFloor = 5000,
+    chapter = 1, stage = 1, difficulty = 1, stageN = 1, progress = true,
+    raidDiff = 1, raidBoss = "raid_gun", rushId = "bijuu", elemKey = "pk_zero",
+    crestFighter = "prince", crestMinRarity = 4,
+    waveReset = 10, meal = "onigiri",
+    scrollType = "l",
+}
+
+local function toGlobalN(chapter, index)
+    if StageMap[chapter] and StageMap[chapter][index] then
+        return StageMap[chapter][index]
+    end
+    return (chapter - 1) * 5 + index
+end
+
+--=============================================================
+-- UI HELPERS
+--=============================================================
+local function click(instance)
+    if not instance or not instance.Parent then return false end
+    pcall(function() firesignal(instance, "MouseButton1Click") end)
+    pcall(function() firesignal(instance, "Activated") end)
+    return true
+end
+
+local TIER_BTN = { Diamond = "Tier_diamond", Gold = "Tier_gold", Normal = "Tier_normal" }
+local function selectBanner()
+    pcall(function()
+        local rp = HUD.Roll.panel
+        local page = (Config.banner == "Limited") and rp.LimitedPage or rp.FeaturedPage
+        local tb = page.TierMenu:FindFirstChild(TIER_BTN[Config.tier] or "Tier_normal")
+        if tb then click(tb) task.wait(0.2) end
+    end)
+end
+
+local function crestRarity(crestKey)
+    if CrestMod and CrestMod.Defs and CrestMod.Defs[crestKey] then
+        return CrestMod.Defs[crestKey].r or 1
+    end
+    return 1
+end
+
+local function equipBestViaUI()
+    local done = false
+    pcall(function()
+        local menu = HUD:FindFirstChild("Menu")
+        local tab = menu and menu:FindFirstChild("Tab_heroes")
+        if tab then click(tab) task.wait(0.6) end
+        local team = HUD:FindFirstChild("Team")
+        if team then
+            local eb = team.panel.PageLayout:FindFirstChild("EquipBest")
+            if eb then click(eb) done = true end
+        end
+    end)
+    return done
+end
+
+local function buildTeamByLevel()
+    local roster = getRoster()
+    table.sort(roster, function(a, b) return a.level > b.level end)
+    local team = {}
+    for i = 1, math.min(4, #roster) do team[i] = roster[i].key end
+    if #team == 4 then
+        fire("SetTeam", team)
+        return team
+    end
+    return nil
+end
+
+--=============================================================
+-- WINDOW
+--=============================================================
+local Window = WindUI:CreateWindow({
+    Title = gameName .. " Hub OP",
+    Author = "by Scripter",
+    Icon = "rbxassetid://7743866529",
+    Folder = "ScripterHub/AnimePixelLegends",
+    Theme = "Dark",
+    ToggleKey = Enum.KeyCode.RightControl,
+    Size = UDim2.fromOffset(600, 560)
+})
+Window:Tag({
+    Title = "Version: V. 1.0.0",
+    Icon = "star",
+    Color = Color3.fromRGB(128,0,128),
+})
+Window:SetToTheCenter()
+
+WindUI:Notify({Title = "From Scripter", Content = "GoodLuck!", Duration = 3})
+
+--=============================================================
+-- INFO TAB (before Main)
+--=============================================================
+local InfoTab = Window:Tab({
+    Title = "Info",
+    Icon = "info"
+})
+
+local InfoSection = InfoTab:Section({
+    Title = "Advanced Info"
+})
+
+local InfoParagraph = InfoTab:Paragraph({
+    Title = "Live Game Info",
+    Desc = "loading..."
+})
+
+local function setInfoText(text)
+    if not InfoParagraph then return end
+    pcall(function() InfoParagraph:Set({ Desc = text }) end)
+    pcall(function() InfoParagraph:SetDesc(text) end)
+end
+
+local function buildInfoText()
+    local team = getTeam()
+    local roster = getRoster()
+    local lines = {
+        "🎮 Game: " .. gameName,
+        "🆔 Place ID: " .. tostring(game.PlaceId),
+        "🧩 Job ID: " .. game.JobId,
+        "👤 Player: " .. LocalPlayer.Name .. " (" .. getPlayerLevel() .. ")",
+        "💎 Gems: " .. tostring(getGems()),
+        "⚔️ In Battle: " .. tostring(inBattle()),
+        "🌊 Infinite: " .. tostring(getWave()),
+        "👥 Team: " .. (#team > 0 and table.concat(team, ", ") or "?"),
+        "🦸 Owned Fighters: " .. (#roster > 0 and #roster or "?"),
+        "🏓 Ping: " .. getPing(),
+        "🛠️ Executor: " .. (identifyexecutor and identifyexecutor() or "unknown"),
+    }
+    return table.concat(lines, "\n")
+end
+
+local function refreshInfo() setInfoText(buildInfoText()) end
+
+InfoTab:Toggle({
+    Title = "Auto Update Info",
+    Desc = "Live refreshes the info above every second",
+    Default = true,
+    Callback = function(on)
+        if on then
+            startLoop("info", function() refreshInfo() end, 1)
+        else
+            stopLoop("info")
+        end
+    end
+})
+
+InfoTab:Button({
+    Title = "Refresh Info",
+    Desc = "Updates the info right now",
+    Icon = "refresh-cw",
+    Callback = function()
+        refreshInfo()
+        WindUI:Notify({Title = "Info", Content = "Refreshed!", Duration = 2})
+    end
+})
+
+refreshInfo()
+
+--=============================================================
+-- MAIN TAB (quick toggles for the most-used verified features)
+--=============================================================
+local MainTab = Window:Tab({
+    Title = "Main",
+    Icon = "house"
+})
+
+local QuickBattleSection = MainTab:Section({
+    Title = "Quick Battle (verified server calls)"
+})
+
+MainTab:Toggle({
+    Title = "Auto Fight / Auto Specials",
+    Desc = "Setting(auto) — same call the game's own AUTO button sends",
+    Default = false,
+    Callback = function(on)
+        fire("Setting", "auto", on)
+    end
+})
+
+MainTab:Dropdown({
+    Title = "Battle Speed",
+    Values = {"1", "2", "3"},
+    Default = "1",
+    Callback = function(v)
+        fire("Setting", "speed", tonumber(v) or 1)
+    end
+})
+
+MainTab:Toggle({
+    Title = "Reduce Battle Effects",
+    Desc = "Turns off fx, flash, cutin and shake",
+    Default = false,
+    Callback = function(on)
+        fire("Setting", "opt", {"fx", on and 0 or 1})
+        fire("Setting", "opt", {"flash", on and 0 or 1})
+        fire("Setting", "opt", {"cutin", on and 0 or 1})
+        fire("Setting", "opt", {"shake", on and 0 or 1})
+    end
+})
+
+local QuickFarmSection = MainTab:Section({
+    Title = "Quick Farm"
+})
+
+MainTab:Toggle({
+    Title = "Auto Return to Infinite",
+    Desc = "Story(infinite,1) — restarts the idle gem run",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("infinite", function()
+                if inBattle() then task.wait(2) return end
+                invoke("Story", "infinite", 1)
+                task.wait(30)
+            end, 5)
+        else
+            stopLoop("infinite")
+        end
+    end
+})
+
+MainTab:Toggle({
+    Title = "Auto Secret Boss (built-in)",
+    Desc = "Setting sbAuto: fights the secret boss the moment he appears",
+    Default = false,
+    Callback = function(on)
+        fire("Setting", "opt", {"sbAuto", on and 1 or 0})
+    end
+})
+
+--=============================================================
+-- AUTO FARM TAB
+--=============================================================
+local AutoFarmTab = Window:Tab({
+    Title = "Auto Farm",
+    Icon = "swords"
+})
+
+AutoFarmTab:Section({ Title = "Auto Story (global stages, all difficulties)" })
+
+AutoFarmTab:Dropdown({
+    Title = "Difficulty",
+    Values = DIFF_NAMES,
+    Default = DIFF_NAMES[1],
+    Callback = function(v)
+        for i, n in ipairs(DIFF_NAMES) do
+            if n == v then Config.difficulty = i end
+        end
+    end
+})
+
+AutoFarmTab:Slider({
+    Title = "Chapter",
+    Value = { Min = 1, Max = 13, Default = 1 },
+    Callback = function(v)
+        Config.chapter = v
+        Config.stageN = toGlobalN(v, Config.stage)
+    end
+})
+
+AutoFarmTab:Slider({
+    Title = "Stage in chapter",
+    Value = { Min = 1, Max = 5, Default = 1 },
+    Callback = function(v)
+        Config.stage = v
+        Config.stageN = toGlobalN(Config.chapter, v)
+    end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Auto Story (progress on win)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("story", function()
+                if inBattle() then task.wait(2) return end
+                local okr, res = invoke("Story", "start", Config.stageN, Config.difficulty)
+                if okr and type(res) == "table" and res.ok then
+                    local t0 = os.clock()
+                    while os.clock() - t0 < 90 and not inBattle() do task.wait(1) end
+                    while inBattle() do task.wait(1) end
+                    task.wait(2)
+                    if Config.progress then
+                        Config.stageN = math.min(Config.stageN + 1, MaxStage)
+                    end
+                else
+                    task.wait(5)
+                end
+            end, 1)
+            WindUI:Notify({Title = "Auto Story",
+                Content = ("Stage %d on %s"):format(Config.stageN, DIFF_NAMES[Config.difficulty]),
+                Duration = 3})
+        else
+            stopLoop("story")
+        end
+    end
+})
+
+AutoFarmTab:Section({ Title = "Auto Infinite + Wave Reset" })
+
+AutoFarmTab:Slider({
+    Title = "Wave Reset at Wave",
+    Value = { Min = 2, Max = 100, Default = 10 },
+    Callback = function(v) Config.waveReset = v end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Wave Reset Farm",
+    Desc = "Clear wave N and infinite restarts at wave 1",
+    Default = false,
+    Callback = function(on)
+        fire("Setting", "opt", {"waveReset", on and Config.waveReset or 0})
+    end
+})
+
+AutoFarmTab:Section({ Title = "Auto Raid" })
+
+do
+    local bosses = {}
+    if RaidMod and RaidMod.Bosses then
+        for k in pairs(RaidMod.Bosses) do bosses[#bosses + 1] = k end
+    end
+    if #bosses == 0 then bosses = {"raid_gun"} end
+    table.sort(bosses)
+    AutoFarmTab:Dropdown({
+        Title = "Raid Boss",
+        Values = bosses,
+        Default = bosses[1],
+        Callback = function(v) Config.raidBoss = v end
+    })
+end
+
+AutoFarmTab:Slider({
+    Title = "Raid Difficulty",
+    Value = { Min = 1, Max = 8, Default = 1 },
+    Callback = function(v) Config.raidDiff = v end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Rotate raid bosses each run",
+    Default = false,
+    Callback = function(on) Config.rotateBosses = on end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Auto Raid (create + auto fight)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "raidAuto", true)
+            fire("Setting", "auto", true)
+            startLoop("raid", function()
+                if inBattle() then task.wait(2) return end
+                invoke("Raid", "create", Config.raidDiff, Config.raidBoss)
+                task.wait(12)
+                if Config.rotateBosses then
+                    pcall(function()
+                        local keys = {}
+                        for k in pairs(RaidMod.Bosses) do keys[#keys + 1] = k end
+                        table.sort(keys)
+                        local i = table.find(keys, Config.raidBoss) or 1
+                        Config.raidBoss = keys[(i % #keys) + 1]
+                    end)
+                end
+            end, 1)
+        else
+            stopLoop("raid")
+            fire("Setting", "raidAuto", false)
+        end
+    end
+})
+
+AutoFarmTab:Section({ Title = "Boss Rush / Elemental / World Boss" })
+
+do
+    local rushes = {}
+    if BossRushMod and BossRushMod.Rushes then
+        for _, r in ipairs(BossRushMod.Rushes) do
+            rushes[#rushes + 1] = r.id .. (r.name and (" — " .. r.name) or "")
+        end
+    end
+    if #rushes == 0 then rushes = {"bijuu"} end
+    AutoFarmTab:Dropdown({
+        Title = "Boss Rush",
+        Values = rushes,
+        Default = rushes[1],
+        Callback = function(v) Config.rushId = v:match("^(%S+)") or "bijuu" end
+    })
+end
+
+do
+    local elems = {}
+    if ElemMod and ElemMod.Rushes then
+        for _, r in ipairs(ElemMod.Rushes) do
+            if r.id and not table.find(elems, r.id) then elems[#elems + 1] = r.id end
+        end
+    end
+    if #elems == 0 then elems = {"pk_zero"} end
+    table.sort(elems)
+    AutoFarmTab:Dropdown({
+        Title = "Elemental Boss",
+        Values = elems,
+        Default = elems[1],
+        Callback = function(v) Config.elemKey = v end
+    })
+end
+
+AutoFarmTab:Toggle({
+    Title = "Auto Boss Rush",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("rush", function()
+                if inBattle() then task.wait(2) return end
+                invoke("Rush", "start", Config.rushId)
+                task.wait(8)
+                while inBattle() do task.wait(1) end
+                task.wait(3)
+            end, 1)
+        else stopLoop("rush") end
+    end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Auto Elemental Rush",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("elem", function()
+                if inBattle() then task.wait(2) return end
+                invoke("Elem", "start", Config.elemKey)
+                task.wait(8)
+                while inBattle() do task.wait(1) end
+                task.wait(3)
+            end, 1)
+        else stopLoop("elem") end
+    end
+})
+
+AutoFarmTab:Toggle({
+    Title = "Auto World Boss (when up)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("wboss", function()
+                if inBattle() then task.wait(2) return end
+                invoke("WorldBoss", "fight")
+                task.wait(15)
+            end, 5)
+        else stopLoop("wboss") end
+    end
+})
+
+--=============================================================
+-- SUMMON & TEAM TAB
+--=============================================================
+local SummonTab = Window:Tab({
+    Title = "Summon & Team",
+    Icon = "sparkle"
+})
+
+SummonTab:Section({ Title = "Auto Summon (full Roll protocol)" })
+
+SummonTab:Input({
+    Title = "Banner key (empty = Featured default)",
+    Placeholder = "e.g. masksandreapers",
+    Callback = function(v) Config.bannerKey = v:lower():gsub("%s", "") end
+})
+
+SummonTab:Dropdown({
+    Title = "Luck Tier (direct remote arg)",
+    Values = {"Diamond", "Gold", "Normal"},
+    Default = "Diamond",
+    Callback = function(v) Config.tier = v end
+})
+
+SummonTab:Dropdown({
+    Title = "Pulls per Roll",
+    Values = {"1", "10", "50"},
+    Default = "10",
+    Callback = function(v) Config.pulls = tonumber(v) or 10 end
+})
+
+SummonTab:Toggle({
+    Title = "Keep Gems (stop at floor)",
+    Default = true,
+    Callback = function(on) Config.keepGems = on end
+})
+
+SummonTab:Slider({
+    Title = "Gem Floor",
+    Value = { Min = 0, Max = 100000, Default = 5000 },
+    Callback = function(v) Config.gemFloor = v end
+})
+
+SummonTab:Toggle({
+    Title = "Auto Summon",
+    Default = false,
+    Callback = function(on)
+        if on then
+            selectBanner()
+            startLoop("summon", function()
+                if Config.keepGems and getGems() <= Config.gemFloor then
+                    task.wait(5) return
+                end
+                if Config.bannerKey ~= "" then
+                    invoke("Roll", Config.pulls, Config.bannerKey, nil, nil, Config.tier:lower())
+                else
+                    invoke("Roll", Config.pulls)
+                end
+                task.wait(2.5)
+            end, 1)
+        else stopLoop("summon") end
+    end
+})
+
+SummonTab:Toggle({
+    Title = "Auto Free Summon (free 10x when ready)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("free", function()
+                local free = false
+                pcall(function()
+                    local page = (Config.banner == "Limited")
+                        and HUD.Roll.panel.LimitedPage or HUD.Roll.panel.FeaturedPage
+                    local p10 = page:FindFirstChild("Pull10")
+                    local ft = p10 and p10:FindFirstChild("FreeTimer")
+                    free = ft and (not ft.Text:match("%d+:%d+:%d+"))
+                end)
+                if free then invoke("Roll", 10) end
+                task.wait(30)
+            end, 5)
+        else stopLoop("free") end
+    end
+})
+
+SummonTab:Toggle({
+    Title = "Skip Summon Animations",
+    Default = false,
+    Callback = function(on)
+        fire("Setting", "opt", {"cutin", on and 0 or 1})
+        fire("Setting", "opt", {"flash", on and 0 or 1})
+    end
+})
+
+SummonTab:Section({ Title = "Team Builder (SetTeam verified)" })
+
+SummonTab:Button({
+    Title = "Best Team via game's EquipBest button",
+    Callback = function()
+        if equipBestViaUI() then
+            WindUI:Notify({Title = "Team", Content = "EquipBest clicked", Duration = 2})
+        else
+            WindUI:Notify({Title = "Team", Content = "Heroes panel not reachable", Duration = 3})
+        end
+    end
+})
+
+SummonTab:Button({
+    Title = "Best Team by LEVEL (direct SetTeam)",
+    Callback = function()
+        local team = buildTeamByLevel()
+        if team then
+            WindUI:Notify({Title = "Team", Content = "Set: " .. table.concat(team, ", "), Duration = 4})
+        else
+            WindUI:Notify({Title = "Team", Content = "Open the heroes tab once so the roster can be read", Duration = 4})
+        end
+    end
+})
+
+SummonTab:Input({
+    Title = "Custom team (key1,key2,key3,key4)",
+    Placeholder = "prince,marksman,sniper,sealer",
+    Callback = function(v)
+        local team = {}
+        for key in v:gmatch("[%w_]+") do team[#team + 1] = key:lower() end
+        if #team == 4 then
+            fire("SetTeam", team)
+            WindUI:Notify({Title = "Team", Content = "Sent: " .. table.concat(team, ","), Duration = 3})
+        end
+    end
+})
+
+--=============================================================
+-- FIGHTERS TAB
+--=============================================================
+local FightersTab = Window:Tab({
+    Title = "Fighters",
+    Icon = "shield"
+})
+
+FightersTab:Section({ Title = "Crests (smart rarity)" })
+
+FightersTab:Input({
+    Title = "Fighter key",
+    Placeholder = "prince",
+    Callback = function(v) Config.crestFighter = v:lower():gsub("%s", "") end
+})
+
+FightersTab:Slider({
+    Title = "Keep crest rarity >=",
+    Value = { Min = 1, Max = 5, Default = 4 },
+    Callback = function(v) Config.crestMinRarity = v end
+})
+
+FightersTab:Toggle({
+    Title = "Auto Roll Crests",
+    Default = false,
+    Callback = function(on)
+        if on then
+            local team = getTeam()
+            local f = (Config.crestFighter ~= "" and Config.crestFighter) or team[1] or "prince"
+            startLoop("crest", function()
+                local okr, res = invoke("Crest", "roll", f)
+                if okr and type(res) == "table" and res.ok then
+                    task.wait(0.5)
+                    if crestRarity(res.res.crest or "") >= Config.crestMinRarity then
+                        invoke("Crest", "replace", f)
+                    else
+                        invoke("Crest", "keep", f)
+                    end
+                else
+                    task.wait(3)
+                end
+                task.wait(1)
+            end, 1)
+            WindUI:Notify({Title = "Auto Crests", Content = "Rolling for " .. f, Duration = 3})
+        else stopLoop("crest") end
+    end
+})
+
+FightersTab:Section({ Title = "Level / Scrolls / Awaken" })
+
+FightersTab:Dropdown({
+    Title = "Scroll type",
+    Values = {"l — large", "s — small"},
+    Default = "l — large",
+    Callback = function(v) Config.scrollType = v:sub(1, 1) end
+})
+
+FightersTab:Toggle({
+    Title = "Auto Use Level Scrolls (team)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("scrolls", function()
+                local team = getTeam()
+                for _, f in ipairs(team) do
+                    invoke("Level", "scroll", f, Config.scrollType, 1)
+                    task.wait(0.3)
+                end
+                task.wait(8)
+            end, 4)
+        else stopLoop("scrolls") end
+    end
+})
+
+FightersTab:Toggle({
+    Title = "Auto Level Fighters (stored XP)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("level", function()
+                local team = getTeam()
+                for _, f in ipairs(team) do
+                    invoke("Level", f, 1)
+                    task.wait(0.4)
+                end
+                task.wait(10)
+            end, 5)
+        else stopLoop("level") end
+    end
+})
+
+FightersTab:Toggle({
+    Title = "Auto Awaken/Evolve (level 60+)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("evolve", function()
+                local team = getTeam()
+                for _, f in ipairs(team) do
+                    invoke("Evolve", f)
+                    task.wait(0.5)
+                end
+                task.wait(20)
+            end, 10)
+        else stopLoop("evolve") end
+    end
+})
+
+FightersTab:Section({ Title = "Gear" })
+
+do
+    local gearIds = {}
+    if EquipMod then
+        local seen = {}
+        for _, g in pairs(EquipMod) do
+            if type(g) == "table" and g.id and g.r and g.r <= 4 and not seen[g.id] then
+                seen[g.id] = true
+                gearIds[#gearIds + 1] = g.id
+            end
+        end
+    end
+    if #gearIds == 0 then gearIds = {"eq_sl_club", "eq_se_dagger"} end
+    table.sort(gearIds)
+    FightersTab:Dropdown({
+        Title = "Gear to craft (needs map unlock)",
+        Values = gearIds,
+        Default = gearIds[1],
+        Callback = function(v) Config.craftGear = v end
+    })
+end
+
+FightersTab:Button({
+    Title = "Craft selected gear",
+    Callback = function()
+        local _, res = invoke("Gear", "craft", Config.craftGear)
+        WindUI:Notify({Title = "Craft",
+            Content = tostring(type(res) == "table" and (res.msg or "done") or "sent"), Duration = 4})
+    end
+})
+
+FightersTab:Input({
+    Title = "Equip gear: fighter key",
+    Placeholder = "prince",
+    Callback = function(v) Config.gearFighter = v:lower():gsub("%s", "") end
+})
+
+FightersTab:Slider({
+    Title = "Slot",
+    Value = { Min = 1, Max = 2, Default = 1 },
+    Callback = function(v) Config.gearSlot = v end
+})
+
+FightersTab:Button({
+    Title = "Equip gear to slot",
+    Callback = function()
+        local f = Config.gearFighter or "prince"
+        local _, res = invoke("Gear", "equip", f, Config.gearSlot or 1)
+        WindUI:Notify({Title = "Equip",
+            Content = tostring(type(res) == "table" and (res.msg or "done") or "sent"), Duration = 4})
+    end
+})
+
+FightersTab:Input({
+    Title = "Upgrade gear: gear id",
+    Placeholder = "eq_...",
+    Callback = function(v) Config.upgradeGear = v end
+})
+
+FightersTab:Button({
+    Title = "Upgrade that gear",
+    Callback = function()
+        if Config.upgradeGear and Config.upgradeGear ~= "" then
+            local _, res = invoke("Gear", "upgrade", Config.upgradeGear)
+            WindUI:Notify({Title = "Upgrade",
+                Content = tostring(type(res) == "table" and (res.msg or "done") or "sent"), Duration = 4})
+        end
+    end
+})
+
+--=============================================================
+-- PETS & KITCHEN TAB
+--=============================================================
+local PetsTab = Window:Tab({
+    Title = "Pets & Kitchen",
+    Icon = "egg"
+})
+
+PetsTab:Section({ Title = "Pets" })
+
+PetsTab:Toggle({
+    Title = "Auto Hatch Eggs (auto-equips new pets)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("hatch", function()
+                local okr, res = invoke("Pet", "hatch")
+                if okr and type(res) == "table" and type(res.results) == "table" then
+                    for _, p in ipairs(res.results) do
+                        if p.id and p.key then invoke("Pet", "equip", p.id) end
+                    end
+                end
+                task.wait(6)
+            end, 3)
+        else stopLoop("hatch") end
+    end
+})
+
+PetsTab:Button({
+    Title = "Hatch once",
+    Callback = function()
+        local okr, res = invoke("Pet", "hatch")
+        local txt = "?"
+        if okr and type(res) == "table" and type(res.results) == "table" and res.results[1] then
+            local p = res.results[1]
+            txt = "Hatched: " .. tostring(p.key) .. (p.shiny and " (SHINY!)" or "")
+            if p.id then invoke("Pet", "equip", p.id) end
+        else
+            txt = (type(res) == "table" and res.msg) or "no eggs / done"
+        end
+        WindUI:Notify({Title = "Hatch", Content = txt, Duration = 4})
+    end
+})
+
+PetsTab:Input({
+    Title = "Fuse pet id",
+    Placeholder = "p1",
+    Callback = function(v) Config.fusePet = v end
+})
+
+PetsTab:Button({
+    Title = "Fuse pet",
+    Callback = function()
+        if Config.fusePet and Config.fusePet ~= "" then
+            local _, res = invoke("Pet", "fuse", Config.fusePet)
+            WindUI:Notify({Title = "Fuse",
+                Content = tostring(type(res) == "table" and (res.msg or "done") or "sent"), Duration = 4})
+        end
+    end
+})
+
+PetsTab:Input({
+    Title = "Sell pet id (unequips first)",
+    Placeholder = "p1",
+    Callback = function(v) Config.sellPet = v end
+})
+
+PetsTab:Button({
+    Title = "Sell pet",
+    Callback = function()
+        if Config.sellPet and Config.sellPet ~= "" then
+            invoke("Pet", "unequip", Config.sellPet)
+            task.wait(0.3)
+            local _, res = invoke("Pet", "sell", Config.sellPet)
+            WindUI:Notify({Title = "Sell",
+                Content = tostring(type(res) == "table" and (res.msg or "done") or "sent"), Duration = 4})
+        end
+    end
+})
+
+PetsTab:Section({ Title = "Ramen Kitchen" })
+
+do
+    local meals = {}
+    if RamenMod and RamenMod.Meals then
+        for _, m in ipairs(RamenMod.Meals) do meals[#meals + 1] = m.id .. " — " .. m.name end
+    end
+    if #meals == 0 then meals = {"onigiri"} end
+    PetsTab:Dropdown({
+        Title = "Meal",
+        Values = meals,
+        Default = meals[1],
+        Callback = function(v) Config.meal = v:match("^(%S+)") or "onigiri" end
+    })
+end
+
+PetsTab:Toggle({
+    Title = "Auto Cook & Eat",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("ramen", function()
+                invoke("Ramen", "cook", Config.meal)
+                task.wait(0.5)
+                invoke("Ramen", "eat", Config.meal)
+                task.wait(20)
+            end, 10)
+        else stopLoop("ramen") end
+    end
+})
+
+--=============================================================
+-- GUILD & TAVERN TAB
+--=============================================================
+local GuildTab = Window:Tab({
+    Title = "Guild & Tavern",
+    Icon = "users"
+})
+
+GuildTab:Section({ Title = "Guild" })
+
+GuildTab:Button({
+    Title = "Create guild (3000 gems)",
+    Callback = function()
+        local _, res = invoke("Guild", "create")
+        WindUI:Notify({Title = "Guild",
+            Content = tostring(type(res) == "table" and (res.msg or "ok") or "sent"), Duration = 4})
+    end
+})
+
+GuildTab:Toggle({
+    Title = "Auto Guild Daily / Check-in / Chest",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("guilddaily", function()
+                invoke("Guild", "checkin")
+                invoke("Guild", "daily")
+                invoke("Guild", "claim")
+                invoke("Guild", "chest")
+                invoke("Guild", "milestone")
+                task.wait(120)
+            end, 60)
+        else stopLoop("guilddaily") end
+    end
+})
+
+GuildTab:Toggle({
+    Title = "Auto Guild Boss",
+    Default = false,
+    Callback = function(on)
+        if on then
+            fire("Setting", "auto", true)
+            startLoop("guildboss", function()
+                invoke("Guild", "boss")
+                task.wait(45)
+            end, 20)
+        else stopLoop("guildboss") end
+    end
+})
+
+GuildTab:Slider({
+    Title = "Donate amount",
+    Value = { Min = 1000, Max = 100000, Default = 10000 },
+    Callback = function(v) Config.donate = v end
+})
+
+GuildTab:Toggle({
+    Title = "Auto Donate (respects gem floor)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("donate", function()
+                if getGems() > Config.gemFloor + Config.donate then
+                    invoke("Guild", "donate", Config.donate)
+                end
+                task.wait(60)
+            end, 30)
+        else stopLoop("donate") end
+    end
+})
+
+GuildTab:Section({ Title = "Guild Shop" })
+
+do
+    local items = {"egg", "ekey", "crest", "scroll", "ore", "bag", "mtoken"}
+    GuildTab:Dropdown({
+        Title = "Buy item",
+        Values = items,
+        Default = "egg",
+        Callback = function(v) Config.tokenBuy = v end
+    })
+end
+
+GuildTab:Toggle({
+    Title = "Auto Guild Shop",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("gshop", function()
+                invoke("TokenShop", "buy", Config.tokenBuy)
+                task.wait(60)
+            end, 30)
+        else stopLoop("gshop") end
+    end
+})
+
+GuildTab:Section({ Title = "Tavern (needs guild)" })
+
+GuildTab:Toggle({
+    Title = "Auto Tavern Quests (send + collect)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("tavern", function()
+                invoke("Tavern", "collect")
+                task.wait(1)
+                invoke("Tavern", "send", 1)
+                invoke("Tavern", "send", 2)
+                invoke("Tavern", "send", 3)
+                task.wait(60)
+            end, 30)
+        else stopLoop("tavern") end
+    end
+})
+
+--=============================================================
+-- REWARDS TAB
+--=============================================================
+local RewardsTab = Window:Tab({
+    Title = "Rewards",
+    Icon = "gift"
+})
+
+RewardsTab:Section({ Title = "Claim Rewards" })
+
+RewardsTab:Toggle({
+    Title = "Auto Claim (daily + offline + guild + tavern)",
+    Default = false,
+    Callback = function(on)
+        if on then
+            startLoop("claims", function()
+                invoke("Claim", "offline")
+                invoke("Claim", "daily")
+                invoke("Guild", "claim")
+                invoke("Tavern", "collect")
+                task.wait(300)
+            end, 120)
+        else stopLoop("claims") end
+    end
+})
+
+RewardsTab:Button({
+    Title = "Claim offline + daily now",
+    Callback = function()
+        invoke("Claim", "offline")
+        local _, res = invoke("Claim", "daily")
+        WindUI:Notify({Title = "Claims",
+            Content = tostring(type(res) == "table" and (res.msg or "claimed!") or "sent"), Duration = 4})
+    end
+})
+
+RewardsTab:Section({ Title = "Code Redeemer" })
+
+RewardsTab:Input({
+    Title = "Code",
+    Placeholder = "RELEASE",
+    Callback = function(v) Config.lastCode = v end
+})
+
+RewardsTab:Button({
+    Title = "Redeem code",
+    Callback = function()
+        if Config.lastCode and Config.lastCode ~= "" then
+            local _, res = invoke("Code", Config.lastCode)
+            WindUI:Notify({Title = "Code",
+                Content = tostring(type(res) == "table" and (res.msg or "redeemed!") or "sent"), Duration = 4})
+        end
+    end
+})
+
+RewardsTab:Section({ Title = "Battle Actions (verified)" })
+
+RewardsTab:Button({
+    Title = "Attack front enemy (Target protocol)",
+    Callback = function()
+        pcall(function()
+            local stage = PlayerGui.RollBrawl:FindFirstChild("Stage")
+            local units = stage and stage:FindFirstChild("Shaker") and stage.Shaker:FindFirstChild("Units")
+            if not units then return end
+            for _, u in ipairs(units:GetChildren()) do
+                local id = tonumber(u.Name:match("U(%d+)"))
+                local x = u.AbsolutePosition and u.AbsolutePosition.X or 0
+                if id and x > 700 then
+                    fire("Target", id)
+                    return
+                end
+            end
+        end)
+    end
+})
+
+RewardsTab:Section({ Title = "Stay Online" })
+
+RewardsTab:Toggle({
+    Title = "Stay on Server (anti-AFK)",
+    Default = true,
+    Callback = function(on)
+        if on then
+            LocalPlayer.Idled:Connect(function()
+                pcall(function()
+                    VirtualUser:CaptureController()
+                    VirtualUser:ClickButton2(Vector2.new())
+                end)
+            end)
+            task.spawn(function()
+                while true do
+                    fire("Afk")
+                    task.wait(120)
+                end
+            end)
+        end
+    end
+})
+
+RewardsTab:Toggle({
+    Title = "Auto Execute on Teleport",
+    Desc = "Re-runs this script after server hop (reads APL_Full_Script.lua from executor workspace)",
+    Default = false,
+    Callback = function(on)
+        if on and queue_on_teleport then
+            pcall(function()
+                queue_on_teleport([[
+                    local ok, s = pcall(readfile, "APL_Full_Script.lua")
+                    if ok and s and #s > 100 then pcall(function() loadstring(s)() end) end
+                ]])
+            end)
+        end
+    end
+})
+
+--Changelogs
+local ChangelogTab = Window:Tab({
+    Title = "Changelogs",
+    Icon = "scroll-text"
+})
+
+local ChangelogSection = ChangelogTab:Section({
+    Title = "Changelogs Info"
+})
+
+ChangelogTab:Paragraph({
+    Title = "V. 1.0.0",
+    Desc = [[
+[+] SCRIPT RELEASED
+
+Settings:
+
+[+] = Added
+[x] = Fixed/Changed
+[-] = Removed
+]]
+})
+
+--Credits
+local CreditsTab = Window:Tab({
+    Title = "Credits",
+    Icon = "heart"
+})
+
+local CreditsSection = CreditsTab:Section({
+    Title = "Credits Users"
+})
+
+CreditsTab:Paragraph({Title = "Scripter - (Youtube, Discord)"})
+
+local HelpersSection = CreditsTab:Section({
+    Title = "Helpers"
+})
+
+CreditsTab:Paragraph({Title = "None"})
+
+local LinksSection = CreditsTab:Section({
+    Title = "Links"
+})
+
+CreditsTab:Button({
+    Title = "Scripter (Youtube)",
+    Desc = "Copies YouTube link to clipboard",
+    Icon = "youtube",
+    Callback = function()
+        setclipboard("https://www.youtube.com/@Scripter-Coder")
+    end
+})
+
+CreditsTab:Button({
+    Title = "Scripter (Discord)",
+    Desc = "Copies Discord invite to clipboard",
+    Icon = "message-circle",
+    Callback = function()
+        setclipboard("https://discord.gg/v5swRqZzBG")
+    end
+})
+
+--Settings
+local SettingsTab = Window:Tab({
+    Title = "Settings",
+    Icon = "settings"
+})
+
+local ServerSection = SettingsTab:Section({
+    Title = "Server Settings"
+})
+
+SettingsTab:Button({
+    Title = "Rejoin",
+    Desc = "Rejoins the current server",
+    Icon = "refresh-cw",
+    Callback = function()
+        loadstring(game:HttpGet("https://raw.githubusercontent.com/Jelly-plays/Rejoin-script/main/obf_L744By559M18BbuseSG6en8r1zL31daK9060LV7WyvmS4bQp92aONWfwRE36FdcZ.lua.txt"))()
+    end
+})
+
+SettingsTab:Button({
+    Title = "ServerHop (Regular Server)",
+    Desc = "Hops to a new regular server",
+    Icon = "server",
+    Callback = function()
+        local PlaceID = game.PlaceId
+        local AllIDs = {}
+        local foundAnything = ""
+        local actualHour = os.date("!*t").hour
+        pcall(function()
+            AllIDs = game:GetService('HttpService'):JSONDecode(readfile("NotSameServers.json"))
+        end)
+        if #AllIDs == 0 then
+            table.insert(AllIDs, actualHour)
+            writefile("NotSameServers.json", game:GetService('HttpService'):JSONEncode(AllIDs))
+        end
+        local function TPReturner()
+            local Site
+            if foundAnything == "" then
+                Site = game.HttpService:JSONDecode(game.HttpGet('https://games.roblox.com/v1/games/' .. PlaceID .. '/servers/Public?sortOrder=Asc&limit=100'))
+            else
+                Site = game.HttpService:JSONDecode(game.HttpGet('https://games.roblox.com/v1/games/' .. PlaceID .. '/servers/Public?sortOrder=Asc&limit=100&cursor=' .. foundAnything))
+            end
+            if Site.nextPageCursor and Site.nextPageCursor ~= "null" and Site.nextPageCursor ~= nil then
+                foundAnything = Site.nextPageCursor
+            end
+            for i,v in pairs(Site.data) do
+                local Possible = true
+                local ID = tostring(v.id)
+                if tonumber(v.maxPlayers) > tonumber(v.playing) then
+                    for _,Existing in pairs(AllIDs) do
+                        if ID == tostring(Existing) then
+                            Possible = false
+                            break
+                        end
+                    end
+                    if Possible then
+                        table.insert(AllIDs, ID)
+                        task.wait()
+                        pcall(function()
+                            writefile("NotSameServers.json", game:GetService('HttpService'):JSONEncode(AllIDs))
+                            task.wait()
+                            game:GetService("TeleportService"):TeleportToPlaceInstance(PlaceID, ID, game.Players.LocalPlayer)
+                        end)
+                        task.wait(4)
+                        break
+                    end
+                end
+            end
+        end
+        local function Teleport()
+            while true do
+                task.wait()
+                pcall(function()
+                    TPReturner()
+                    if foundAnything ~= "" then
+                        TPReturner()
+                    end
+                end)
+            end
+        end
+        Teleport()
+    end
+})
+
+SettingsTab:Button({
+    Title = "ServerHop (Small Server)",
+    Desc = "Hops to a small server",
+    Icon = "server",
+    Callback = function()
+        local Http = game:GetService("HttpService")
+        local TPS = game:GetService("TeleportService")
+        local Api = "https://games.roblox.com/v1/games/"
+        local _place = game.PlaceId
+        local _servers = Api.._place.."/servers/Public?sortOrder=Asc&limit=100"
+        local function ListServers(cursor)
+           local Raw = game:HttpGet(_servers .. ((cursor and "&cursor="..cursor) or ""))
+           return Http:JSONDecode(Raw)
+        end
+        local Server, Next
+        repeat
+           local Servers = ListServers(Next)
+           Server = Servers.data[1]
+           Next = Servers.nextPageCursor
+        until Server
+        TPS:TeleportToPlaceInstance(_place,Server.id,game:GetService('Players').LocalPlayer)
+    end
+})
+
+SettingsTab:Button({
+    Title = "Reset Player",
+    Desc = "Kills your character",
+    Icon = "skull",
+    Callback = function()
+        local char = game.Players.LocalPlayer.Character
+        if char and char:FindFirstChild("Humanoid") then
+            char.Humanoid.Health = 0
+        end
+    end
+})
+
+local FarmControlSection = SettingsTab:Section({
+    Title = "Automation Control"
+})
+
+SettingsTab:Button({
+    Title = "Stop ALL Loops",
+    Desc = "Turns off every auto feature at once",
+    Icon = "square",
+    Callback = function()
+        for name in pairs(Loops) do stopLoop(name) end
+        fire("Setting", "raidAuto", false)
+        WindUI:Notify({Title = "Stopped", Content = "All automation off.", Duration = 2})
+    end
+})
+
+local DestroySection = SettingsTab:Section({
+    Title = "Destroy Script"
+})
+
+SettingsTab:Button({
+    Title = "Destroy Gui",
+    Desc = "Unloads the script and removes the interface",
+    Icon = "trash-2",
+    Callback = function()
+        Window:Destroy()
+    end
+})
+
+--Other Settings
+local OtherSettingsTab = Window:Tab({
+    Title = "Other Settings",
+    Icon = "sliders-horizontal"
+})
+
+local ThemesSection = OtherSettingsTab:Section({
+    Title = "Themes"
+})
+
+local Themes = WindUI:GetThemes()
+local ThemeNames = {}
+for _, theme in pairs(Themes) do
+    if type(theme) == "table" and theme.Name then
+        table.insert(ThemeNames, theme.Name)
+    elseif type(theme) == "string" then
+        table.insert(ThemeNames, theme)
+    end
+end
+
+OtherSettingsTab:Dropdown({
+    Title = "UI Theme",
+    Desc = "Switches the visual style of the whole interface",
+    Icon = "palette",
+    Values = ThemeNames,
+    Value = "Dark",
+    Flag = "UITheme",
+    Callback = function(selected)
+        WindUI:SetTheme(selected)
+    end
+})
+
+local OtherDestroySection = OtherSettingsTab:Section({
+    Title = "Destroy Script"
+})
+
+OtherSettingsTab:Button({
+    Title = "Destroy Gui",
+    Desc = "Unloads the script and removes the interface",
+    Icon = "trash-2",
+    Callback = function()
+        Window:Destroy()
+    end
+})
+
+else
+    if WindUI then
+        WindUI:Notify({
+            Title = "Wrong Game!",
+            Content = "PlaceId " .. tostring(game.PlaceId) .. " not supported! Supported: 127888232241302 (Anime Pixel Legends)",
+            Duration = 5
+        })
+    end
+    warn("[Scripter Hub] Wrong PlaceId: " .. tostring(game.PlaceId))
+end
