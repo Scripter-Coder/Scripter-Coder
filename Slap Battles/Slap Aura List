@@ -302,6 +302,7 @@
         ["Pea"] = ReplicatedStorage.GeneralHit,
         ["Scrapmetal"] = ReplicatedStorage.GeneralHit,
         ["Peppermint"] = ReplicatedStorage.Events.PeppermintSlap,
+        ["Krampus"] = ReplicatedStorage.GeneralHit,
 
         -- P2W Gloves
         ["OVERKILL"] = ReplicatedStorage.Overkillhit,
